@@ -51,6 +51,14 @@ A_BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
 V_IMAGEDATA = "{urn:schemas-microsoft-com:vml}imagedata"
 R_EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
 R_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+WP_NS = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+MC_NS = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+V_NS = "{urn:schemas-microsoft-com:vml}"
+EMU_PER_PT = 12700
+COL_BREAK = "\x01"  # ko'p ustunli bo'limdagi ustun uzilishi (vaqtinchalik belgi, natijada qolmaydi)
+# VML o'lcham birliklari -> punkt
+_VML_UNITS = {"pt": 1, "in": 72, "cm": 72 / 2.54, "mm": 72 / 25.4, "px": 0.75, "pc": 12, "": 0.75}
 
 WEB_IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "bmp", "webp", "svg"}
 
@@ -420,6 +428,7 @@ class DocxParser:
         base = self._prop(self._rpr_chain(None, self.default_pstyle), "w:sz")
         self.base_hp = _twips(base) or 22  # yarim punktlarda; standart 11 pt
         self.base_pt = self.base_hp / 2
+        self._build_sections()
 
     # ---------- uslublar zanjiri ----------
     def _chain(self, style_id):
@@ -467,24 +476,365 @@ class DocxParser:
         prs.append(self.rpr_default)
         return prs
 
-    # ---------- rasm ----------
-    def _image(self, rid, out):
+    # ---------- bo'limlar (sahifa o'lchami, hoshiyalar) ----------
+    def _build_sections(self):
+        """Har bir yuqori darajadagi element -> o'z bo'limining (sahifa eni, chap, o'ng hoshiya) twips."""
+        body = self.doc.element.body
+
+        def metrics(sect):
+            """{"page_w", "mar_l", "mar_r", "cols": [(boshlanish, eni), ...]} — hammasi twips."""
+            pg = sect.find(qn("w:pgSz")) if sect is not None else None
+            mar = sect.find(qn("w:pgMar")) if sect is not None else None
+            page_w = (_twips(pg.get(qn("w:w"))) if pg is not None else None) or 11906
+            mar_l = (_twips(mar.get(qn("w:left"))) if mar is not None else None) or 0
+            mar_r = (_twips(mar.get(qn("w:right"))) if mar is not None else None) or 0
+            text_w = max(1, page_w - mar_l - mar_r)
+            cols_el = sect.find(qn("w:cols")) if sect is not None else None
+            cols = [(0, text_w)]
+            if cols_el is not None:
+                num = _twips(cols_el.get(qn("w:num"))) or 1
+                space = _twips(cols_el.get(qn("w:space"))) or 720
+                explicit = cols_el.findall(qn("w:col"))
+                if num > 1 and explicit and cols_el.get(qn("w:equalWidth")) in ("0", "false", "off"):
+                    cols, x = [], 0
+                    for c in explicit:
+                        w = _twips(c.get(qn("w:w"))) or 0
+                        cols.append((x, w))
+                        x += w + (_twips(c.get(qn("w:space"))) or 0)
+                elif num > 1:
+                    w = max(1, (text_w - space * (num - 1)) // num)
+                    cols = [(i * (w + space), w) for i in range(num)]
+            typ = sect.find(qn("w:type")) if sect is not None else None
+            return {
+                "page_w": page_w, "mar_l": mar_l, "mar_r": mar_r, "text_w": text_w, "cols": cols,
+                "type": (typ.get(qn("w:val")) if typ is not None else None) or "nextPage",
+            }
+
+        sect_of, pending = {}, []
+        for ch in body:
+            if ch.tag == qn("w:sectPr"):
+                continue
+            pending.append(ch)
+            ppr = ch.find(qn("w:pPr")) if ch.tag == qn("w:p") else None
+            sect = ppr.find(qn("w:sectPr")) if ppr is not None else None
+            if sect is not None:
+                m = metrics(sect)
+                for el in pending:
+                    sect_of[el] = m
+                pending = []
+        m = metrics(body.find(qn("w:sectPr")))
+        for el in pending:
+            sect_of[el] = m
+        self._sect_of = sect_of
+        self._sect = m
+        self._col = 0  # ko'p ustunli bo'limda joriy ustun (ustun uzilishida oshadi)
+        self._para_ind = (0, 0)  # joriy paragrafning chap/o'ng chekinishi (twips)
+
+    def _emu_em(self, emu):
+        return round(emu / EMU_PER_PT / self.base_pt, 3)
+
+    # ---------- rasm va shakllar ----------
+    def _image_src(self, rid):
+        """Rasmni saqlaydi: (src, digest) yoki brauzer ko'rsatolmaydigan bo'lsa None."""
         if not rid or rid not in self.part.related_parts:
-            return
+            return None
         img_part = self.part.related_parts[rid]
         ext = os.path.splitext(str(img_part.partname))[1].lstrip(".").lower()
         if ext not in WEB_IMAGE_EXT:
-            return  # EMF/WMF brauzerda ko'rinmaydi
+            return None  # EMF/WMF brauzerda ko'rinmaydi
         blob = img_part.blob
         digest = hashlib.sha1(blob).hexdigest()[:12]
         name = self.image_saver(blob, ext, digest)
-        out.add_raw(f'<img src="{MEDIA_PLACEHOLDER}{_esc(name)}" alt="" loading="lazy">', f"[img:{digest}]")
+        return f"{MEDIA_PLACEHOLDER}{_esc(name)}", digest
 
-    def _images_in(self, el, out):
-        for blip in el.iter(A_BLIP):
-            self._image(blip.get(R_EMBED), out)
+    def _objects(self, el, out):
+        """w:drawing / w:pict / w:object / mc:AlternateContent -> rasm/shakl HTML.
+        AlternateContent'da faqat bitta variant olinadi (avval Choice, bo'sh bo'lsa Fallback) —
+        aks holda bitta pechat ikki marta (ustma-ust) chiqadi."""
+        tag = el.tag
+        if tag == f"{MC_NS}AlternateContent":
+            for variant in (el.find(f"{MC_NS}Choice"), el.find(f"{MC_NS}Fallback")):
+                if variant is None:
+                    continue
+                before = len(out.segs)
+                for ch in variant:
+                    self._objects(ch, out)
+                if len(out.segs) > before:
+                    return
+        elif tag == qn("w:drawing"):
+            for ch in el:
+                if ch.tag in (f"{WP_NS}inline", f"{WP_NS}anchor"):
+                    self._dml_object(ch, out)
+        elif tag in (qn("w:pict"), qn("w:object")):
+            self._vml_object(el, out)
+
+    def _dml_object(self, holder, out):
+        ext = holder.find(f"{WP_NS}extent")
+        try:
+            cx, cy = int(ext.get("cx")), int(ext.get("cy"))
+        except (AttributeError, TypeError, ValueError):
+            cx = cy = 0
+        gdata = holder.find(f"{A_NS}graphic/{A_NS}graphicData")
+        if gdata is None or not cx or not cy:
+            return
+        plain = []
+        inner = ""
+        for ch in gdata:
+            inner += self._dml_node(ch, plain, None)
+        if not inner:
+            return
+        w_em, h_em = self._emu_em(cx), self._emu_em(cy)
+        box_style = f"width:{w_em}em;aspect-ratio:{cx}/{cy}"
+        if holder.tag == f"{WP_NS}anchor":
+            html_ = self._anchored(holder, cx, cy, box_style, inner)
+        else:
+            html_ = f'<span class="docx-obj" style="{box_style}">{inner}</span>'
+        out.add_raw(html_, " ".join(p for p in plain if p))
+
+    def _anchored(self, anchor, cx, cy, box_style, inner):
+        """Suzib yuruvchi (anchor) rasm: Word'dagi joyiga qo'yiladi — pechatlar imzo ustida turadi."""
+        sect = self._sect
+        cols = sect["cols"]
+        col_x, col_w0 = cols[min(self._col, len(cols) - 1)]
+        mar_l = sect["mar_l"] + col_x  # joriy ustunning sahifadagi chap cheti
+        ind_l, ind_r = self._para_ind
+        col_w = max(1, col_w0 - ind_l - ind_r)  # twips
+        obj_w = cx / EMU_PER_PT * 20
+
+        def offset(pos):
+            if pos is None:
+                return None, None
+            off = pos.find(f"{WP_NS}posOffset")
+            align = pos.find(f"{WP_NS}align")
+            try:
+                value = int(off.text) / EMU_PER_PT * 20 if off is not None else None
+            except (TypeError, ValueError):
+                value = None
+            return value, (align.text if align is not None else None)
+
+        h_pos = anchor.find(f"{WP_NS}positionH")
+        h_off, h_align = offset(h_pos)
+        h_from = h_pos.get("relativeFrom") if h_pos is not None else "column"
+        if h_off is not None:
+            if h_from in ("page", "leftMargin", "outsideMargin", "insideMargin"):
+                left = h_off - mar_l - ind_l
+            elif h_from == "margin":
+                left = h_off - col_x - ind_l
+            else:  # column, character
+                left = h_off - ind_l
+        elif h_align in ("right", "outside"):
+            left = col_w - obj_w
+        elif h_align == "center":
+            left = (col_w - obj_w) / 2
+        else:
+            left = 0
+        # Paragraf chekinishidan chapga chiqishi mumkin (ustun chetigacha), o'ngdan ustundan chiqmaydi
+        left_pct = round(max(-ind_l, min(left, col_w - obj_w)) / col_w * 100, 2)
+
+        v_pos = anchor.find(f"{WP_NS}positionV")
+        v_off, _ = offset(v_pos)
+        v_from = v_pos.get("relativeFrom") if v_pos is not None else "paragraph"
+        top_em = 0
+        if v_off is not None and v_from in ("paragraph", "line"):
+            top_em = round(v_off / 20 / self.base_pt, 3)
+
+        wrap = next(
+            (ch.tag[len(WP_NS):] for ch in anchor if ch.tag.startswith(WP_NS) and ch.tag[len(WP_NS):].startswith("wrap")),
+            "wrapNone",
+        )
+        behind = anchor.get("behindDoc") in ("1", "true")
+        if wrap == "wrapNone" or behind:
+            z = 0 if behind else 2
+            return (
+                f'<span class="docx-obj docx-abs" style="{box_style};left:{left_pct}%;top:{top_em}em;z-index:{z}">'
+                f"{inner}</span>"
+            )
+        if wrap == "wrapTopAndBottom":
+            return f'<span class="docx-obj docx-block" style="{box_style};margin-left:{left_pct}%">{inner}</span>'
+        side = "right" if left + obj_w / 2 > col_w / 2 else "left"
+        return f'<span class="docx-obj docx-float-{side}" style="{box_style}">{inner}</span>'
+
+    @staticmethod
+    def _xfrm(sppr):
+        xfrm = sppr.find(f"{A_NS}xfrm") if sppr is not None else None
+        if xfrm is None:
+            return None
+        off, ext = xfrm.find(f"{A_NS}off"), xfrm.find(f"{A_NS}ext")
+        try:
+            return (
+                int(off.get("x")) if off is not None else 0,
+                int(off.get("y")) if off is not None else 0,
+                int(ext.get("cx")),
+                int(ext.get("cy")),
+            )
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _color(fill_parent):
+        """a:solidFill/a:srgbClr -> '#RRGGBB'; to'ldirish yo'q bo'lsa None."""
+        if fill_parent is None:
+            return None
+        fill = fill_parent.find(f"{A_NS}solidFill")
+        if fill is None:
+            return None
+        rgb = fill.find(f"{A_NS}srgbClr")
+        val = (rgb.get("val") or "").upper() if rgb is not None else ""
+        return f"#{val}" if re.fullmatch(r"[0-9A-F]{6}", val) else "#000000"
+
+    def _dml_node(self, node, plain, frame):
+        """
+        DrawingML element -> HTML. frame — guruh ichida bo'lsa (chOffX, chOffY, chExtX, chExtY):
+        element guruh ichida foizlarda absolyut joylashadi; frame=None — butun quti (100%).
+        """
+        local = node.tag.rsplit("}", 1)[-1]
+        if local == "pic":
+            sppr = node.find("{http://schemas.openxmlformats.org/drawingml/2006/picture}spPr")
+            blip = node.find(f".//{A_BLIP}")
+            src = self._image_src(blip.get(R_EMBED)) if blip is not None else None
+            if not src:
+                return ""
+            plain.append(f"[img:{src[1]}]")
+            return f'<img src="{src[0]}" alt="" loading="lazy" style="{self._place(sppr, frame)}">'
+        if local in ("wgp", "grpSp"):
+            gsppr = node.find(f"{node.tag.rsplit('}', 1)[0]}}}grpSpPr")
+            xfrm = gsppr.find(f"{A_NS}xfrm") if gsppr is not None else None
+            ch_frame = None
+            if xfrm is not None:
+                choff, chext = xfrm.find(f"{A_NS}chOff"), xfrm.find(f"{A_NS}chExt")
+                try:
+                    ch_frame = (int(choff.get("x")), int(choff.get("y")), int(chext.get("cx")), int(chext.get("cy")))
+                except (AttributeError, TypeError, ValueError):
+                    ch_frame = None
+            if not ch_frame or not ch_frame[2] or not ch_frame[3]:
+                ext = self._xfrm(gsppr)
+                ch_frame = (0, 0, ext[2], ext[3]) if ext and ext[2] and ext[3] else (0, 0, 1, 1)
+            inner = "".join(self._dml_node(ch, plain, ch_frame) for ch in node)
+            if local == "wgp":
+                return inner
+            return f'<span class="docx-grp" style="{self._place(gsppr, frame)}">{inner}</span>'
+        if local == "wsp":
+            return self._shape(node, plain, frame)
+        return ""
+
+    def _place(self, sppr, frame):
+        if frame is None:
+            return "left:0;top:0;width:100%;height:100%"
+        box = self._xfrm(sppr)
+        if not box:
+            return "left:0;top:0;width:100%;height:100%"
+        fx, fy, fw, fh = frame
+        x, y, w, h = box
+        pct = lambda v, total: round(v / total * 100, 3)  # noqa: E731
+        return f"left:{pct(x - fx, fw)}%;top:{pct(y - fy, fh)}%;width:{pct(w, fw)}%;height:{pct(h, fh)}%"
+
+    def _shape(self, wsp, plain, frame):
+        ns = wsp.tag.rsplit("}", 1)[0] + "}"
+        sppr = wsp.find(f"{ns}spPr")
+        place = self._place(sppr, frame)
+        parts = []
+        box = self._xfrm(sppr)
+        fill = self._color(sppr)
+        ln = sppr.find(f"{A_NS}ln") if sppr is not None else None
+        stroke = None if ln is None or ln.find(f"{A_NS}noFill") is not None else self._color(ln)
+        try:
+            ln_w = int(ln.get("w")) if ln is not None and ln.get("w") else 9525
+        except ValueError:
+            ln_w = 9525
+
+        cust = sppr.find(f"{A_NS}custGeom") if sppr is not None else None
+        if cust is not None and (fill or stroke):
+            # Vektor shakl (ramka, chiziq) -> SVG
+            for path in cust.iter(f"{A_NS}path"):
+                try:
+                    pw = int(path.get("w") or (box[2] if box else 0))
+                    ph = int(path.get("h") or (box[3] if box else 0))
+                except ValueError:
+                    continue
+                if not pw or not ph:
+                    continue
+                d = []
+                for cmd in path:
+                    name = cmd.tag.rsplit("}", 1)[-1]
+                    pts = " ".join(f'{p.get("x")} {p.get("y")}' for p in cmd.findall(f"{A_NS}pt"))
+                    code = {"moveTo": "M", "lnTo": "L", "cubicBezTo": "C", "quadBezTo": "Q", "close": "Z"}.get(name)
+                    if code:
+                        d.append(f"{code}{pts}")
+                if not d:
+                    continue
+                sw = ln_w * pw / box[2] if box and box[2] else ln_w
+                parts.append(
+                    f'<svg viewBox="0 0 {pw} {ph}" preserveAspectRatio="none" overflow="visible">'
+                    f'<path d="{" ".join(d)}" fill="{fill or "none"}" '
+                    f'stroke="{stroke or "none"}" stroke-width="{round(sw)}"/></svg>'
+                )
+        elif fill or stroke:
+            css = []
+            if fill:
+                css.append(f"background:{fill}")
+            if stroke:
+                css.append(f"border:{max(1, round(ln_w / 9525))}px solid {stroke}")
+            prst = sppr.find(f"{A_NS}prstGeom")
+            if prst is not None and prst.get("prst") in ("ellipse", "flowChartConnector"):
+                css.append("border-radius:50%")
+            parts.append(f'<span class="docx-fill" style="{";".join(css)}"></span>')
+
+        txbx = wsp.find(f"{ns}txbx/{qn('w:txbxContent')}")
+        if txbx is not None:
+            body_pr = wsp.find(f"{ns}bodyPr")
+            ins = []
+            for attr, default in (("tIns", 45720), ("rIns", 91440), ("bIns", 45720), ("lIns", 91440)):
+                try:
+                    v = int(body_pr.get(attr)) if body_pr is not None and body_pr.get(attr) else default
+                except ValueError:
+                    v = default
+                ins.append(f"{self._emu_em(v)}em")
+            text_html, text_plain = self._txbx(txbx)
+            if text_html:
+                plain.append(text_plain)
+                parts.append(f'<span class="docx-txbx" style="padding:{" ".join(ins)}">{text_html}</span>')
+        if not parts:
+            return ""
+        return f'<span class="docx-shape" style="{place}">{"".join(parts)}</span>'
+
+    def _txbx(self, txbx):
+        """Matn qutisi ichidagi paragraflar (pechat ichidagi yozuv va h.k.)."""
+        saved = self._para_ind
+        lines, plain = [], []
+        for ch in txbx:
+            if ch.tag != qn("w:p"):
+                continue
+            b = self._paragraph(ch)
+            plain.append(b["plain"])
+            fmt = b.get("fmt") or {}
+            css = [f"text-align:{b['align']}"]
+            if fmt.get("ti"):
+                css.append(f"text-indent:{fmt['ti']}em")
+            if fmt.get("ml"):
+                css.append(f"margin-left:{fmt['ml']}em")
+            lines.append(f'<span class="docx-line" style="{";".join(css)}">{b["html"] or "&nbsp;"}</span>')
+        self._para_ind = saved
+        return "".join(lines), " ".join(p for p in plain if p)
+
+    def _vml_object(self, el, out):
+        """Eski (VML) rasm: v:shape style="width:..;height:.." + v:imagedata."""
         for imd in el.iter(V_IMAGEDATA):
-            self._image(imd.get(R_ID), out)
+            src = self._image_src(imd.get(R_ID))
+            if not src:
+                continue
+            shape = imd.getparent()
+            style = dict(
+                (k.strip().lower(), v.strip())
+                for k, v in (s.split(":", 1) for s in (shape.get("style") or "").split(";") if ":" in s)
+            )
+            css = ""
+            width = re.fullmatch(r"([\d.]+)\s*([a-z]*)", style.get("width", ""))
+            if width and width.group(2) in _VML_UNITS and shape.getparent().tag != f"{V_NS}group":
+                pt = float(width.group(1)) * _VML_UNITS[width.group(2)]
+                css = f' style="width:{round(pt / self.base_pt, 3)}em"'
+            out.add_raw(f'<img src="{src[0]}" alt="" loading="lazy"{css}>', f"[img:{src[1]}]")
+            if shape.getparent().tag == f"{V_NS}group":
+                return  # guruhdan bitta rasm yetarli
 
     # ---------- matn ----------
     def _run_format(self, r, pstyle_id):
@@ -519,6 +869,13 @@ class DocxParser:
                 out.add_text(fmt, ch.text or "")
             elif tag in (qn("w:tab"), qn("w:ptab")):
                 out.add_text(fmt, " ")
+            elif tag == qn("w:br") and ch.get(qn("w:type")) == "column":
+                # Ustun uzilishi: ko'p ustunli bo'limda keyingi ustunga o'tiladi (parse() ajratadi)
+                if len(self._sect["cols"]) > 1:
+                    self._col += 1
+                    out.add_raw(COL_BREAK)
+                else:
+                    out.add_raw("<br>", " ")
             elif tag in (qn("w:br"), qn("w:cr")):
                 out.add_raw("<br>", " ")  # sahifa uzilishi ham: matn yopishib qolmasin
             elif tag == qn("w:noBreakHyphen"):
@@ -532,7 +889,7 @@ class DocxParser:
                 except (TypeError, ValueError):
                     pass
             elif tag in (qn("w:drawing"), qn("w:pict"), qn("w:object")) or tag.endswith("AlternateContent"):
-                self._images_in(ch, out)
+                self._objects(ch, out)
 
     def _math(self, el, out):
         text = "".join(t.text or "" for t in el.iter(f"{M_NS}t"))
@@ -559,6 +916,10 @@ class DocxParser:
                 out.extend(sub)
             elif tag in (f"{M_NS}oMath", f"{M_NS}oMathPara"):
                 self._math(ch, out)
+            elif tag == f"{MC_NS}AlternateContent":
+                choice = ch.find(f"{MC_NS}Choice")
+                if choice is not None:
+                    self._inline(choice, pstyle_id, out)
             elif tag in (
                 qn("w:ins"), qn("w:moveTo"), qn("w:smartTag"), qn("w:customXml"), qn("w:sdt"),
                 qn("w:sdtContent"), qn("w:fldSimple"),
@@ -606,6 +967,7 @@ class DocxParser:
         if not has_text and any(br.get(qn("w:type")) == "page" for br in p.iter(qn("w:br"))):
             fmt["pb"] = True  # faqat sahifa uzilishidan iborat paragraf
 
+        self._para_ind = (max(0, left or 0), max(0, right or 0))
         out = _Out()
         if level:
             label = self.numbering.label(num_id, ilvl)
@@ -696,6 +1058,9 @@ class DocxParser:
     # ---------- butun hujjat ----------
     def _body_items(self, container):
         for ch in container:
+            if ch in self._sect_of and self._sect_of[ch] is not self._sect:
+                self._sect = self._sect_of[ch]
+                self._col = 0
             if ch.tag == qn("w:p"):
                 yield self._paragraph(ch)
             elif ch.tag == qn("w:tbl"):
@@ -710,13 +1075,37 @@ class DocxParser:
         Bo'sh paragraflar (Word'da oraliq uchun bosilgan Enter) alohida blok bo'lmaydi —
         ularning balandligi keyingi blokning yuqori oralig'iga qo'shiladi; sahifa/bo'lim
         uzilishi keyingi blokda "pb" belgisi bo'ladi (saytda ingichka chiziq).
+        Ko'p ustunli bo'lim (imzo qismi: lavozim | QR-pechat | F.I.Sh.) bitta blok bo'ladi —
+        ustunlar yonma-yon, Word'dagidek.
         """
-        items, gap, page_break = [], 0.0, False
+        stream, prev_sect = [], None
+        group, group_sect = [], None
         for b in self._body_items(self.doc.element.body):
+            sect = self._sect
+            b.pop("has_break", None)
+            if sect is not prev_sect and prev_sect is not None and sect.get("type") != "continuous":
+                b.setdefault("fmt", {})
+                b["fmt"] = dict(b["fmt"], pb=True)  # yangi sahifadan boshlanadigan bo'lim
+            prev_sect = sect
+            if group and sect is not group_sect:
+                stream.append(self._columns_block(group, group_sect))
+                group = []
+            if len(sect["cols"]) > 1:
+                group.append(b)
+                group_sect = sect
+                continue
+            if COL_BREAK in b["html"]:
+                b["html"] = b["html"].replace(COL_BREAK, "")
+            stream.append(b)
+        if group:
+            stream.append(self._columns_block(group, group_sect))
+
+        items, gap, page_break = [], 0.0, False
+        for b in stream:
             fmt = b.get("fmt") or {}
             if not b["html"]:
                 gap += 1.2 + fmt.get("mt", 0) + fmt.get("mb", 0)
-                page_break = page_break or bool(fmt.get("pb")) or b.pop("has_break", False)
+                page_break = page_break or bool(fmt.get("pb"))
                 continue
             if gap or page_break:
                 fmt = dict(fmt)
@@ -725,10 +1114,59 @@ class DocxParser:
                 if page_break:
                     fmt["pb"] = True
                 b["fmt"] = fmt
-            page_break = bool(b.pop("has_break", False))
+            page_break = False
             gap = 0.0
             items.append(b)
         return _postprocess(items)
+
+    @staticmethod
+    def _para_span(b, html_):
+        fmt = b.get("fmt") or {}
+        if not html_.strip():
+            h = round(1.2 + fmt.get("mt", 0) + fmt.get("mb", 0), 2)
+            return f'<span class="docx-para" style="height:{h}em"></span>'
+        css = [f"text-align:{b.get('align') or 'left'}"]
+        for key, prop in (("mt", "margin-top"), ("mb", "margin-bottom"), ("ml", "margin-left"),
+                          ("mr", "margin-right"), ("ti", "text-indent")):
+            if fmt.get(key):
+                css.append(f"{prop}:{fmt[key]}em")
+        return f'<span class="docx-para" style="{";".join(css)}">{html_}</span>'
+
+    def _columns_block(self, group, sect):
+        """Ko'p ustunli bo'limdagi paragraflar -> yonma-yon ustunlar (ustun uzilishi bo'yicha)."""
+        cols = sect["cols"]
+        text_w = sect["text_w"]
+        content = [[] for _ in cols]
+        idx = 0
+        for b in group:
+            pieces = b["html"].split(COL_BREAK)
+            for n, piece in enumerate(pieces):
+                if n:
+                    idx = min(idx + 1, len(cols) - 1)
+                    piece = re.sub(r"^(\s*<br>)+", "", piece)
+                if n and not piece.strip():
+                    continue
+                if not piece.strip() and len(pieces) > 1:
+                    continue
+                content[idx].append(self._para_span(b, piece))
+        parts, prev_end = [], 0
+        for (x, w), paras in zip(cols, content):
+            ml = round((x - prev_end) / text_w * 100, 3)
+            prev_end = x + w
+            parts.append(
+                f'<span class="docx-col" style="width:{round(w / text_w * 100, 3)}%;margin-left:{ml}%">'
+                f'{"".join(paras)}</span>'
+            )
+        first_fmt = group[0].get("fmt") or {}
+        return {
+            "t": "p",
+            "html": f'<span class="docx-cols">{"".join(parts)}</span>' if any(content) else "",
+            "plain": " ".join(b["plain"] for b in group if b.get("plain")),
+            "align": "left",
+            "bold": 0,
+            "style": "",
+            "fmt": {"pb": True} if first_fmt.get("pb") else {},
+        }
 
 
 # ---------------- lex.uz HTML (.doc) ----------------
