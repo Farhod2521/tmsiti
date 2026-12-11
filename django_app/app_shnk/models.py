@@ -1,4 +1,5 @@
 from django.db import models
+from django.core.exceptions import ValidationError
 from django.db.models import F
 
 class Subsystem(models.Model):
@@ -373,14 +374,40 @@ class Malumotnoma(models.Model):
         verbose_name_plural = "Malumotnoma"
 
 class Metodik_Qolanma(models.Model):
-    name = models.CharField(max_length=500, verbose_name="Nomi", db_index=True)
+    """Metodik qo'llanmalar va tavsiyalar (saytda /methodical-guides).
+
+    Nomi tarjima qilinadi (name_uz, name_ru — translation.py): ruscha hujjatlarda faqat name_ru,
+    o'zbekcha va ikki tilli hujjatlarda name_uz ham to'ldiriladi. Hujjatlar metodik_yuklash.py bilan yuklanadi.
+    """
+    LANG_CHOICES = (
+        ("ru", "Ruscha"),
+        ("uz", "O'zbekcha"),
+        ("uz_ru", "O'zbekcha-ruscha"),
+    )
+
+    # blank=True: ko'p hujjat faqat ruscha, o'zbekcha nom (name_uz) bo'sh qoladi; kamida bitta nom — clean() da
+    name = models.CharField(max_length=500, blank=True, verbose_name="Nomi", db_index=True)
+    designation = models.CharField(max_length=100, blank=True, default="", verbose_name="Belgilanishi")
+    lang = models.CharField(max_length=5, choices=LANG_CHOICES, default="ru", verbose_name="Hujjat tili")
+    order = models.PositiveIntegerField(default=0, db_index=True, verbose_name="Tartib raqami")
     pdf_uz = models.FileField(upload_to="FILES/Metodik_Qolanma", blank=True, null=True)
     pdf_ru = models.FileField(upload_to="FILES/Metodik_Qolanma", blank=True, null=True)
+    # Zip ichidagi asl fayl nomi — skript qayta ishga tushganda hujjat takror qo'shilmasligi uchun
+    source_name = models.CharField(max_length=255, blank=True, default="", db_index=True, editable=False)
+    status = models.BooleanField(default=True, verbose_name="Saytda ko'rsatilsin")
 
     class Meta:
         db_table = "metodik_qolanma"
-        verbose_name = "Metodik_Qolanma"
-        verbose_name_plural = "Metodik_Qolanma"
+        ordering = ("order", "id")
+        verbose_name = "Metodik qo'llanma"
+        verbose_name_plural = "Metodik qo'llanmalar"
+
+    def clean(self):
+        if not (self.name_ru or self.name_uz):
+            raise ValidationError({"name_ru": "Ruscha yoki o'zbekcha nomdan kamida bittasini kiriting."})
+
+    def __str__(self):
+        return self.name_ru or self.name_uz or self.name or f"#{self.pk}"
 
 
 

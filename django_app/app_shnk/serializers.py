@@ -1,10 +1,20 @@
 from rest_framework import serializers
-from .models import Texnik_reglaament, Standard, ShnkGroupInformation, ShnkInformation
+from .models import Texnik_reglaament, Standard, ShnkGroupInformation, ShnkInformation, Metodik_Qolanma
 
 class TexnikReglaamentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Texnik_reglaament
         fields = ["id", "name_uz", "name_ru", "pdf_uz", "pdf_ru"]
+
+
+class MetodikQolanmaSerializer(serializers.ModelSerializer):
+    # To'liq URL emas, media ichidagi yo'l ("FILES/Metodik_Qolanma/...pdf") — frontend /pdf/ proksi orqali ochadi
+    pdf_uz = serializers.FileField(use_url=False, read_only=True)
+    pdf_ru = serializers.FileField(use_url=False, read_only=True)
+
+    class Meta:
+        model = Metodik_Qolanma
+        fields = ["id", "name_uz", "name_ru", "designation", "lang", "order", "pdf_uz", "pdf_ru"]
 
 
 class StandardSerializer(serializers.ModelSerializer):

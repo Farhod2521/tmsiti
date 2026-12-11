@@ -2,7 +2,8 @@ from modeltranslation.translator import translator, TranslationOptions
 from .models import (
         Shnk, Qurilish_reglaament, Malumotnoma, 
         Subsystem, ShnkGroup, SREN, SREN_SHNQ, 
-        Texnik_reglaament, Standard, ShnkGroupInformation, ShnkInformation
+        Texnik_reglaament, Standard, ShnkGroupInformation, ShnkInformation,
+        Metodik_Qolanma,
 )
 
 
@@ -68,3 +69,9 @@ class SREN_SHNQTranslationOptions(TranslationOptions):
     fields = ('name',)
 
 translator.register(SREN_SHNQ, SREN_SHNQTranslationOptions)
+
+
+class Metodik_QolanmaTranslationOptions(TranslationOptions):
+    fields = ('name',)
+
+translator.register(Metodik_Qolanma, Metodik_QolanmaTranslationOptions)

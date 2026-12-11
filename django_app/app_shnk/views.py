@@ -2,8 +2,8 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from .models import Texnik_reglaament, Standard, ShnkGroupInformation, Quiz, Customer, ShnkInformation
-from .serializers import TexnikReglaamentSerializer, StandardSerializer, ShnkGroupInformation, ShnkGroupInformationSerializer
+from .models import Texnik_reglaament, Standard, ShnkGroupInformation, Quiz, Customer, ShnkInformation, Metodik_Qolanma
+from .serializers import TexnikReglaamentSerializer, StandardSerializer, ShnkGroupInformation, ShnkGroupInformationSerializer, MetodikQolanmaSerializer
 from django.views.decorators.csrf import csrf_exempt
 from django.db import transaction
 from django.utils.decorators import method_decorator
@@ -27,6 +27,14 @@ class TexnikReglaamentListAPIView(APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)  
     
 
+
+
+class MetodikQolanmaListAPIView(APIView):
+    """GET /api/metodik/ — saytda ko'rsatiladigan metodik qo'llanmalar (sahifalashsiz, tartib raqami bo'yicha)."""
+
+    def get(self, request, *args, **kwargs):
+        queryset = Metodik_Qolanma.objects.filter(status=True).order_by("order", "id")
+        return Response(MetodikQolanmaSerializer(queryset, many=True).data)
 
 
 class StandardPdfToImagesAPIView(APIView):
