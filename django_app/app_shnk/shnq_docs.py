@@ -157,10 +157,42 @@ def _latin_chars(word):
     return out
 
 
+# ---------------- gradus belgisi: "˚S", "°С" (kirill С), "º C" -> "°C" ----------------
+# Kirill С lotinga "S" bo'lib o'girilib ketardi (0 ˚S gacha); ba'zi fayllarda ° o'rniga ˚ (U+02DA) yoki º ishlatilgan.
+# Gradus va harf orasida bo'shliq yoki HTML teg (<sup>...</sup>) bo'lishi mumkin — ular saqlanadi.
+# Word da gradus ko'pincha yuqori indeksdagi "о"/"0" harfi bilan yoziladi: t<sup>о</sup>С
+_DEG_MARK = r"(?:[°˚º]|&deg;|&#176;|&#x[bB]0;|<sup>\s*[оОoO0°˚º]\s*</sup>)"
+_DEG_GAP = r"((?:\s|&nbsp;|&#160;|<[^<>]*>)*?)"
+_DEG_END = r"(?![A-Za-zА-Яа-яЁёЎўҚқҒғҲҳʻʼ'’`])"
+_DEG_C_RE = re.compile(_DEG_MARK + _DEG_GAP + "[СSCсc]" + _DEG_END)
+_DEG_C_KEY_RE = re.compile(_DEG_MARK + _DEG_GAP + "[сsc]" + _DEG_END)  # key — kichik harfli normallashgan matn
+
+
+def fix_degrees(text, key=False):
+    """Selsiy gradusini bir xil "°C" ko'rinishiga keltiradi; ˚ -> °. HTML da ham, oddiy matnda ham ishlaydi."""
+    if not text or not isinstance(text, str) or not ("°" in text or "˚" in text or "º" in text or "&" in text or "<sup>" in text):
+        return text
+    regex = _DEG_C_KEY_RE if key else _DEG_C_RE
+    text = regex.sub(lambda m: "°" + m.group(1) + ("c" if key else "C"), text)
+    return text.replace("˚", "°")
+
+
+def fix_degrees_deep(value, key=False):
+    """JSON (raw_blocks, blocks, toc) ichidagi barcha matnlarni tuzatadi. "key" maydonlari — kichik harfda."""
+    if isinstance(value, str):
+        return fix_degrees(value, key=key)
+    if isinstance(value, list):
+        return [fix_degrees_deep(v) for v in value]
+    if isinstance(value, dict):
+        return {k: fix_degrees_deep(v, key=(k == "key")) for k, v in value.items()}
+    return value
+
+
 def to_latin(text):
     """O'zbekcha kirill matnni lotinga o'giradi (lotin harflar, raqamlar o'zgarmaydi)."""
     if not text:
         return text
+    text = fix_degrees(text)  # avval: "°С" dagi kirill С lotincha "S" bo'lib qolmasin
     return _CYR_WORD_RE.sub(lambda m: _latin_word(m.group(0)), text)
 
 
@@ -168,6 +200,7 @@ def html_to_latin(markup):
     """HTML ichidagi faqat matnni o'giradi — teglar, atributlar va &entity; lar tegilmaydi."""
     if not markup:
         return markup
+    markup = fix_degrees(markup)  # gradus va С teg bilan ajralgan bo'lishi mumkin (°<span>С</span>)
     return "".join(
         part if _HTML_TOKEN_RE.fullmatch(part) else to_latin(part)
         for part in _HTML_TOKEN_RE.split(markup)
@@ -1389,6 +1422,10 @@ def _postprocess(items):
     blocks = []
     pending_lexprev = False
     for item in items:
+        # Gradus belgisi yuklash paytidayoq bir xil "°C" bo'ladi
+        for field in ("html", "plain"):
+            if isinstance(item.get(field), str):
+                item[field] = fix_degrees(item[field])
         n = normalize(item["plain"])
         if item["t"] == "p":
             if PREV_LINK_RE.match(n):
