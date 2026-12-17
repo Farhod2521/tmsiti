@@ -7,20 +7,19 @@ bu buyruq — avval yuklanganlari uchun. Takror ishga tushirish xavfsiz.
 
     python manage.py fix_degrees --dry-run    # nechta tahrir o'zgarishini ko'rsatadi, hech narsa yozmaydi
     python manage.py fix_degrees              # tuzatadi
+
+Xotira: MySQL da Django natijani bo'laklab o'qiy olmaydi (iterator() ham butun jadvalni yuklaydi),
+tahrirlarning JSON maydonlari esa katta. Shuning uchun har bir tahrirning har bir maydoni alohida
+so'rov bilan o'qiladi va darhol yoziladi — xotirada bir vaqtda faqat bitta maydon turadi.
 """
-import json
+import gc
 
 from django.core.management.base import BaseCommand
-from django.db import transaction
 
 from django_app.app_shnk.models import LawEdition, ShnkEdition
 from django_app.app_shnk.shnq_docs import content_hash, fix_degrees, fix_degrees_deep
 
 JSON_FIELDS = ("raw_blocks", "blocks", "toc")
-
-
-def _dump(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
 class Command(BaseCommand):
@@ -31,33 +30,41 @@ class Command(BaseCommand):
 
     def handle(self, *args, dry_run=False, **options):
         total_changed = 0
-        for model, owner in ((ShnkEdition, "shnk"), (LawEdition, "law")):
+        for model in (ShnkEdition, LawEdition):
+            ids = list(model.objects.order_by("pk").values_list("pk", flat=True))
+            self.stdout.write(f"{model.__name__}: {len(ids)} ta tahrir tekshiriladi...")
             changed = 0
-            for edition in model.objects.select_related(owner).iterator(chunk_size=50):
-                updates = {}
+            for n, pk in enumerate(ids, start=1):
+                rows = model.objects.filter(pk=pk)
+                fixed = []
+
                 for field in JSON_FIELDS:
-                    old = getattr(edition, field)
+                    old = rows.values_list(field, flat=True).first()
                     new = fix_degrees_deep(old)
-                    if _dump(new) != _dump(old):
-                        updates[field] = new
-                new_note = fix_degrees(edition.note or "")
-                if new_note != (edition.note or ""):
-                    updates["note"] = new_note
-                if not updates:
-                    continue
+                    if new != old:
+                        fixed.append(field)
+                        if not dry_run:
+                            updates = {field: new}
+                            if field == "raw_blocks":
+                                updates["content_hash"] = content_hash(new)
+                            rows.update(**updates)
+                    del old, new
 
-                changed += 1
-                parent = getattr(edition, owner)
-                label = getattr(parent, "designation", None) or getattr(parent, "title", "") or parent.pk
-                self.stdout.write(f"  {model.__name__} #{edition.pk} [{edition.lang}] {label}: {', '.join(updates)}")
-                if dry_run:
-                    continue
-                if "raw_blocks" in updates:
-                    updates["content_hash"] = content_hash(updates["raw_blocks"])
-                with transaction.atomic():
-                    model.objects.filter(pk=edition.pk).update(**updates)
+                note = rows.values_list("note", flat=True).first() or ""
+                if fix_degrees(note) != note:
+                    fixed.append("note")
+                    if not dry_run:
+                        rows.update(note=fix_degrees(note))
 
-            self.stdout.write(self.style.SUCCESS(f"{model.__name__}: {changed} ta tahrir {'tuzatiladi' if dry_run else 'tuzatildi'}"))
+                if fixed:
+                    changed += 1
+                    self.stdout.write(f"  #{pk}: {', '.join(fixed)}")
+                if n % 50 == 0:
+                    gc.collect()
+                    self.stdout.write(f"  ... {n}/{len(ids)}")
+
+            self.stdout.write(self.style.SUCCESS(
+                f"{model.__name__}: {changed} ta tahrir {'tuzatiladi' if dry_run else 'tuzatildi'}"))
             total_changed += changed
 
         if dry_run:
