@@ -1,6 +1,6 @@
 
 from django.urls import path
-from . import analytics, shnq_views, support
+from . import analytics, certificates, shnq_views, support
 from .views import MetodikQolanmaListAPIView, TexnikReglaamentListAPIView, StandardPdfToImagesAPIView, StandardListAPIView, QuizListAPIView, CustomerCreateAPIView, ShnkGroupWithInformationAPIView, ShnkDataImportAPIView
 
 urlpatterns = [
@@ -37,6 +37,7 @@ urlpatterns = [
     path("shnq-admin/chat/rooms/", support.AdminChatRoomsAPIView.as_view()),
     path("shnq-admin/chat/rooms/<int:pk>/messages/", support.AdminChatMessagesAPIView.as_view()),
     path("shnq-admin/badges/", support.AdminBadgesAPIView.as_view()),
+    path("shnq-admin/certificates/", certificates.AdminCertificateListAPIView.as_view()),
     path("shnq-admin/suggestions/", support.AdminSuggestionListAPIView.as_view()),
     path("shnq-admin/suggestions/<int:pk>/", support.AdminSuggestionAPIView.as_view()),
 
