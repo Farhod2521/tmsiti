@@ -124,3 +124,9 @@ MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 # Sayt yordamchisi chati (WebSocket). Lokalda — xotirada; serverda — Redis (production.py).
 CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+
+# lex.uz dan avtomatik import (python manage.py lex_sync va admin paneldagi "lex.uz import").
+# O'CHIRILGAN: qo'lda yuklangan hujjatlar ustiga lex.uz tahrirlari qo'shilib ketmasligi uchun.
+# Serverda cron qolgan bo'lsa ham ishlamaydi. Qayta yoqish: muhitda LEX_SYNC_ENABLED=1
+LEX_SYNC_ENABLED = os.getenv("LEX_SYNC_ENABLED", "0") == "1"

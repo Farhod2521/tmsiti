@@ -15,6 +15,7 @@ Muntazam yangilash (cron, har kecha 02:00):
 """
 from django.core.management.base import BaseCommand, CommandError
 
+from django.conf import settings
 from django_app.app_shnk.lex_sync import active_job, run_job
 from django_app.app_shnk.models import LexSyncJob
 
@@ -32,6 +33,13 @@ class Command(BaseCommand):
         parser.add_argument("--max-laws", type=int, default=300, help="Bir jarayonda yuklanadigan qonunlar soni chegarasi")
 
     def handle(self, *args, **opts):
+        if not getattr(settings, "LEX_SYNC_ENABLED", False):
+            if opts["job"]:
+                LexSyncJob.objects.filter(pk=opts["job"], status__in=["queued", "running"]).update(
+                    status="stopped", log="lex.uz import o'chirilgan (LEX_SYNC_ENABLED=0)")
+            self.stdout.write(self.style.WARNING(
+                "lex.uz import o'chirilgan — hech narsa yuklanmadi. Yoqish: LEX_SYNC_ENABLED=1"))
+            return
         if opts["job"]:
             if not LexSyncJob.objects.filter(pk=opts["job"]).exists():
                 raise CommandError(f"Jarayon #{opts['job']} topilmadi")

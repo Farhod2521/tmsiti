@@ -412,6 +412,28 @@ class Metodik_Qolanma(models.Model):
 
 
 
+class KonstruktivKatalog(models.Model):
+    """Konstruktiv va texnik yechimlar katalogi (saytda /constructive-catalog): hujjat nomi + PDF.
+
+    Hujjatlar katalog.py skripti bilan yuklanadi (katalog_fayllar/ papkasidagi PDF lar).
+    """
+    name = models.CharField(max_length=500, verbose_name="Hujjat nomi", db_index=True)
+    pdf = models.FileField(upload_to="FILES/Katalog", verbose_name="PDF fayl")
+    order = models.PositiveIntegerField(default=0, db_index=True, verbose_name="Tartib raqami")
+    status = models.BooleanField(default=True, verbose_name="Saytda ko'rsatilsin")
+    # katalog_fayllar/ dagi asl fayl nomi — skript qayta ishga tushganda hujjat takror qo'shilmasligi uchun
+    source_name = models.CharField(max_length=255, blank=True, default="", db_index=True, editable=False)
+
+    class Meta:
+        db_table = "konstruktiv_katalog"
+        ordering = ("order", "id")
+        verbose_name = "Konstruktiv va texnik yechimlar katalogi"
+        verbose_name_plural = "Konstruktiv va texnik yechimlar katalogi"
+
+    def __str__(self):
+        return self.name
+
+
 class SREN(models.Model):
     name = models.CharField(max_length=500, verbose_name="Nomi", db_index=True)
     designation = models.CharField(max_length=100, verbose_name="Belgilanishi", db_index=True)

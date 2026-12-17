@@ -2,8 +2,8 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from .models import Texnik_reglaament, Standard, ShnkGroupInformation, Quiz, Customer, ShnkInformation, Metodik_Qolanma
-from .serializers import TexnikReglaamentSerializer, StandardSerializer, ShnkGroupInformation, ShnkGroupInformationSerializer, MetodikQolanmaSerializer
+from .models import Texnik_reglaament, Standard, ShnkGroupInformation, Quiz, Customer, ShnkInformation, Metodik_Qolanma, KonstruktivKatalog
+from .serializers import TexnikReglaamentSerializer, StandardSerializer, ShnkGroupInformation, ShnkGroupInformationSerializer, MetodikQolanmaSerializer, KonstruktivKatalogSerializer
 from django.views.decorators.csrf import csrf_exempt
 from django.db import transaction
 from django.utils.decorators import method_decorator
@@ -35,6 +35,14 @@ class MetodikQolanmaListAPIView(APIView):
     def get(self, request, *args, **kwargs):
         queryset = Metodik_Qolanma.objects.filter(status=True).order_by("order", "id")
         return Response(MetodikQolanmaSerializer(queryset, many=True).data)
+
+
+class KonstruktivKatalogListAPIView(APIView):
+    """GET /api/katalog/ — Konstruktiv va texnik yechimlar katalogi (saytda ko'rsatiladiganlari)."""
+
+    def get(self, request, *args, **kwargs):
+        queryset = KonstruktivKatalog.objects.filter(status=True).order_by("order", "id")
+        return Response(KonstruktivKatalogSerializer(queryset, many=True).data)
 
 
 class StandardPdfToImagesAPIView(APIView):

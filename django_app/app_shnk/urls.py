@@ -1,11 +1,12 @@
 
 from django.urls import path
 from . import analytics, certificates, shnq_views, support
-from .views import MetodikQolanmaListAPIView, TexnikReglaamentListAPIView, StandardPdfToImagesAPIView, StandardListAPIView, QuizListAPIView, CustomerCreateAPIView, ShnkGroupWithInformationAPIView, ShnkDataImportAPIView
+from .views import KonstruktivKatalogListAPIView, MetodikQolanmaListAPIView, TexnikReglaamentListAPIView, StandardPdfToImagesAPIView, StandardListAPIView, QuizListAPIView, CustomerCreateAPIView, ShnkGroupWithInformationAPIView, ShnkDataImportAPIView
 
 urlpatterns = [
     path("texnik-reglament/", TexnikReglaamentListAPIView.as_view(), name="texnik-reglament-list"),
     path("metodik/", MetodikQolanmaListAPIView.as_view(), name="metodik-list"),
+    path("katalog/", KonstruktivKatalogListAPIView.as_view(), name="katalog-list"),
     path("standard-list/", StandardListAPIView.as_view()),
     path("standard/<slug:slug>/images/", StandardPdfToImagesAPIView.as_view()), 
     path("quiz/list/", QuizListAPIView.as_view()),

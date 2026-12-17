@@ -793,6 +793,8 @@ class LexSyncStartAPIView(AdminAPIView):
     parser_classes = [JSONParser]
 
     def post(self, request):
+        if not getattr(settings, "LEX_SYNC_ENABLED", False):
+            return Response({"detail": "lex.uz dan import o'chirilgan"}, status=status.HTTP_403_FORBIDDEN)
         if active_job():
             return Response({"detail": "Import allaqachon ishlab turibdi"}, status=status.HTTP_409_CONFLICT)
         shnk_ids = [int(i) for i in (request.data.get("shnk_ids") or []) if str(i).isdigit()]

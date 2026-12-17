@@ -1,5 +1,5 @@
 from django.contrib import admin, messages
-from .models import Subsystem, ShnkGroup, Shnk, Qurilish_reglaament, Malumotnoma, SREN, SREN_SHNQ, Texnik_reglaament, Standard, ShnkGroupInformation, ShnkInformation, ShnkEdition, LawDocument, LexSource, LexSyncJob, ChatRoom, ChatMessage, DocSuggestion, Metodik_Qolanma
+from .models import Subsystem, ShnkGroup, Shnk, Qurilish_reglaament, Malumotnoma, SREN, SREN_SHNQ, Texnik_reglaament, Standard, ShnkGroupInformation, ShnkInformation, ShnkEdition, LawDocument, LexSource, LexSyncJob, ChatRoom, ChatMessage, DocSuggestion, Metodik_Qolanma, KonstruktivKatalog
 from .shnq_docs import process_edition, rebuild_chain, resolve_lang
 from modeltranslation.admin import TranslationAdmin, TabbedTranslationAdmin
 from import_export.admin import  ImportExportModelAdmin
@@ -70,6 +70,15 @@ class Metodik_QolanmaAdmin(TranslationAdmin):
     list_editable = ("status",)
     list_filter = ("lang", "status")
     search_fields = ("name_uz", "name_ru", "designation")
+    readonly_fields = ("source_name",)
+
+
+@admin.register(KonstruktivKatalog)
+class KonstruktivKatalogAdmin(admin.ModelAdmin):
+    list_display = ("order", "name", "status")
+    list_display_links = ("order", "name")
+    list_editable = ("status",)
+    search_fields = ("name",)
     readonly_fields = ("source_name",)
 
 
