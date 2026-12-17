@@ -648,3 +648,30 @@ class PageView(models.Model):
         verbose_name = "Sahifa ko'rish"
         verbose_name_plural = "Sayt statistikasi"
         indexes = [models.Index(fields=["created_at", "is_entry"])]
+
+
+class Certificate(models.Model):
+    """Malaka oshirish sertifikati (saytda /certificate/<raqam>).
+
+    Eski ad.tmsiti.uz serveridan ko'chirildi — sertifikat endi o'z bazamizda turadi
+    va shu loyihaning API si (certificates.py) rasmini/PDF ni generatsiya qiladi.
+    """
+    number_code = models.CharField(max_length=20, unique=True, verbose_name="Sertifikat raqami")
+    full_name = models.CharField(max_length=255, verbose_name="F.I.O.")
+    years = models.CharField(max_length=10, blank=True, default="", verbose_name="Yil (masalan 25 yoki 2025)")
+    start_date = models.CharField(max_length=30, blank=True, default="", verbose_name="Boshlanish sanasi (oy)")
+    end_date = models.CharField(max_length=30, blank=True, default="", verbose_name="Tugash sanasi (oy)")
+    hours = models.CharField(max_length=50, blank=True, default="", verbose_name="Jami soat")
+    text1 = models.CharField(max_length=255, blank=True, default="", verbose_name="Kurs nomi 1-qator")
+    text2 = models.CharField(max_length=255, blank=True, default="", verbose_name="Kurs nomi 2-qator")
+    director = models.CharField(max_length=255, blank=True, default="", verbose_name="Direktor")
+    date = models.DateField(null=True, blank=True, verbose_name="Sana")
+
+    class Meta:
+        db_table = "certificates"
+        ordering = ("number_code",)
+        verbose_name = "Sertifikat"
+        verbose_name_plural = "Sertifikatlar"
+
+    def __str__(self):
+        return f"{self.number_code} — {self.full_name}"

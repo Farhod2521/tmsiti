@@ -122,7 +122,10 @@ class HasShnqAdminToken(BasePermission):
     message = "Avtorizatsiya talab qilinadi"
 
     def has_permission(self, request, view):
-        user = admin_user_from_token(request.headers.get("X-Admin-Token", ""))
+        # Token sarlavhadan (X-Admin-Token) yoki query dan (?t=) — query brauzerda
+        # <a href> orqali PDF yuklab olishda kerak (sarlavha berib bo'lmaydi)
+        token = request.headers.get("X-Admin-Token") or request.query_params.get("t", "")
+        user = admin_user_from_token(token)
         request.admin_user = user
         return user is not None
 

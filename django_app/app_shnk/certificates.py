@@ -1,133 +1,130 @@
 """
-Admin panel -> Sertifikatlar: malaka oshirish sertifikatlari ro'yxati.
+Admin panel -> Sertifikatlar: malaka oshirish sertifikatlari ro'yxati va generatsiya.
 
-Sertifikatlar alohida serverda (ad.tmsiti.uz) yaratiladi va u yerda ro'yxat API'si yo'q —
-faqat raqam bo'yicha bitta sertifikat: .../generate-certificate/<000183>/?type=json|pdf.
-Shu sababli ro'yxat raqamlarni ketma-ket tekshirib yig'iladi va keshda saqlanadi.
-Qayta yig'ish faqat admin "Ro'yxatni yangilash" tugmasini bosganda (?refresh=1) bo'ladi.
+Sertifikatlar o'z bazamizda (Certificate modeli) turadi — avval ad.tmsiti.uz serverda
+edilar, u yopiladi. Endi:
+  - GET /api/shnq-admin/certificates/        ro'yxat bazadan (admin token kerak)
+  - POST /api/shnq-admin/certificates/import/ — ad.tmsiti.uz dan bir martalik ko'chirish
+  - GET /api/certificate/<n>/                bitta sertifikat ma'lumoti (JSON, ommaviy)
+  - GET /api/certificate/<n>/png/            sertifikat rasmi (ommaviy)
+  - GET /api/certificate/<n>/pdf/            sertifikat PDF (ommaviy)
 
-PDF'larni ZIP qilish brauzerda bajariladi (ad.tmsiti.uz CORS ruxsat beradi) — server
-yuzlab PDF ni yuklab o'tirmaydi va so'rov vaqt chegarasiga urilmaydi.
+Rasm/PDF cert_generator.py da chiziladi (sert2.png shabloniga).
+Bazani to'ldirish: python manage.py import_certificates (bir marta) yoki Django admin.
 """
-import json
+import io
 import logging
-import urllib.error
-import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 
 from django.core.cache import cache
-from django.utils import timezone
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
 from rest_framework.response import Response
 
-from .shnq_views import AdminAPIView
+from .cert_generator import certificate_image, image_to_pdf_bytes
+from .models import Certificate
+from .shnq_views import AdminAPIView, PublicAPIView
 
 logger = logging.getLogger(__name__)
 
-CERT_API = "https://ad.tmsiti.uz/api/v1/appeal/generate-certificate"
-CACHE_KEY = "admin:certificates:list"
-LOCK_KEY = "admin:certificates:scan-lock"
-CACHE_TIMEOUT = 30 * 24 * 3600  # o'zi eskirib qolmasin — yangilash faqat tugma bilan
-
-BATCH = 40         # bir martada tekshiriladigan raqamlar
-GAP_LIMIT = 100    # oxirgi topilgan raqamdan keyin shuncha raqam bo'sh bo'lsa — to'xtaydi
-MAX_NUMBER = 20000  # cheksiz aylanib qolmaslik uchun
-WORKERS = 4        # ad.tmsiti.uz ko'p parallel so'rovni ko'tarmaydi (bloklaydi) — ko'paytirmang
-MAX_ERRORS = 15    # shuncha tarmoq xatosidan keyin skan to'xtatiladi (server javob bermayapti)
+# Ro'yxat so'rovlarida har safar bazani urmasin — 2 daqiqa kesh
+LIST_CACHE_KEY = "admin:certificates:list-v2"
+LIST_CACHE_TIMEOUT = 120
 
 
-class ScanFailed(Exception):
-    pass
-
-
-def _number(n):
-    return f"{n:06d}"
-
-
-def _fetch(n):
-    """(raqam, holat, ma'lumot): holat — ok | broken (sertifikat bor, lekin server xato beradi) | missing | error."""
-    url = f"{CERT_API}/{_number(n)}/?type=json"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=10) as r:
-            return n, "ok", json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return n, "missing", None
-        if e.code == 500:  # sertifikat bor, lekin uni yaratishda server xato beradi
-            return n, "broken", None
-        logger.warning("Sertifikat %s: HTTP %s", _number(n), e.code)  # 429/502/503 — cheklov yoki server band
-        return n, "error", None
-    except Exception as e:  # tarmoq xatosi, noto'g'ri JSON
-        logger.warning("Sertifikat %s: %s", _number(n), e)
-        return n, "error", None
-
-
-def _item(n, data):
-    years = str(data.get("years") or "").strip()
-    year = f"20{years}" if len(years) == 2 else years
-    start, end = (data.get("start_date") or "").strip(), (data.get("end_date") or "").strip()
-    course = " ".join(x for x in [(data.get("text1") or "").strip(), (data.get("text2") or "").strip()] if x and x != ".")
+def _item_dict(c):
     return {
-        "number": str(data.get("number_code") or _number(n)),
-        "full_name": (data.get("full_name") or "").strip(),
-        "course": course,
-        "period": f"{start} – {end}, {year}".strip(" –,") if (start or end) else year,
-        "hours": (data.get("hours") or "").strip(),
-        "date": (data.get("date") or "").strip(),
-    }
-
-
-def scan_certificates():
-    items, broken, errors = [], [], []
-    last_found = 0
-    start = 1
-    pool = ThreadPoolExecutor(max_workers=WORKERS)
-    try:
-        while start <= MAX_NUMBER and start - last_found <= GAP_LIMIT:
-            for n, state, data in pool.map(_fetch, range(start, start + BATCH)):
-                if state == "ok":
-                    items.append(_item(n, data))
-                elif state == "broken":
-                    broken.append(_number(n))
-                elif state == "error":
-                    errors.append(_number(n))
-                    if len(errors) >= MAX_ERRORS:
-                        raise ScanFailed("ad.tmsiti.uz javob bermayapti")
-                if state in ("ok", "broken"):  # tarmoq xatosi "topildi" hisoblanmaydi — aks holda cheksiz skan
-                    last_found = max(last_found, n)
-            start += BATCH
-    finally:
-        # Xato bilan to'xtaganda navbatdagi so'rovlar bekor qilinadi (serverni ortiqcha urmaslik uchun)
-        pool.shutdown(wait=False, cancel_futures=True)
-    items.sort(key=lambda x: x["number"])
-    return {
-        "items": items,
-        "broken": broken,
-        "errors": errors,
-        "scanned_at": timezone.now().isoformat(),
-        "pdf_base": CERT_API,
+        "number": c.number_code,
+        "full_name": c.full_name,
+        "course": " ".join(x for x in [c.text1.strip(), c.text2.strip()] if x and x != "."),
+        "period": f"{c.start_date} – {c.end_date}, {c.years}" if (c.start_date or c.end_date) else c.years,
+        "hours": c.hours,
+        "date": c.date.strftime("%d.%m.%Y") if c.date else "",
     }
 
 
 class AdminCertificateListAPIView(AdminAPIView):
-    """GET — keshdagi ro'yxat (birinchi marta yoki ?refresh=1 da ad.tmsiti.uz dan qayta yig'iladi)."""
+    """GET — bazadagi barcha sertifikatlar ro'yxati. ?refresh=1 — keshni yangilash."""
 
     def get(self, request):
-        data = cache.get(CACHE_KEY)
-        if data is None or request.query_params.get("refresh") == "1":
-            # Bir vaqtda ikki admin bosganda server ikki marta skan qilmasin
-            if not cache.add(LOCK_KEY, 1, timeout=300):
-                if data is not None:
-                    return Response(data)
-                return Response({"detail": "Ro'yxat hozir yig'ilmoqda, birozdan keyin qayta urinib ko'ring"}, status=409)
-            try:
-                data = scan_certificates()
-                cache.set(CACHE_KEY, data, CACHE_TIMEOUT)
-            except ScanFailed:
-                # Eski ro'yxat saqlanib qoladi
-                return Response(
-                    {"detail": "Sertifikatlar serveri (ad.tmsiti.uz) javob bermayapti. Birozdan keyin qayta urinib ko'ring."},
-                    status=502,
-                )
-            finally:
-                cache.delete(LOCK_KEY)
+        if request.query_params.get("refresh") == "1":
+            cache.delete(LIST_CACHE_KEY)
+        data = cache.get(LIST_CACHE_KEY)
+        if data is None:
+            data = {"items": [_item_dict(c) for c in Certificate.objects.all().order_by("number_code")]}
+            cache.set(LIST_CACHE_KEY, data, LIST_CACHE_TIMEOUT)
         return Response(data)
+
+
+class AdminCertificateImportAPIView(AdminAPIView):
+    """POST — ad.tmsiti.uz dan barcha sertifikatlarni bir martalik ko'chirish
+    (xuddi shu nomdagi management command mantiqini ishlatadi)."""
+
+    def post(self, request):
+        from .management.commands.import_certificates import OldServerDown, save_items, scan_old_server
+
+        try:
+            items, broken = scan_old_server()
+        except OldServerDown:
+            return Response(
+                {"detail": "Sertifikatlar serveri (ad.tmsiti.uz) javob bermayapti. Birozdan keyin qayta urinib ko'ring."},
+                status=502,
+            )
+        items.sort(key=lambda d: str(d.get("number_code") or ""))
+        created, updated = save_items(items)
+        cache.delete(LIST_CACHE_KEY)
+        return Response({
+            "created": created,
+            "updated": updated,
+            "broken": broken,
+            "detail": f"{created} ta yangi qo'shildi, {updated} ta yangilandi, {len(broken)} ta broken.",
+        })
+
+
+class _CertMixin:
+    def _cert(self, number):
+        return get_object_or_404(Certificate, number_code=number)
+
+    def _png(self, number):
+        image = certificate_image(self._cert(number))
+        buf = io.BytesIO()
+        image.save(buf, format="PNG", optimize=True)
+        resp = HttpResponse(buf.getvalue(), content_type="image/png")
+        resp["Content-Disposition"] = f'inline; filename="sertifikat_{number}.png"'
+        return resp
+
+    def _pdf(self, number):
+        image = certificate_image(self._cert(number))
+        resp = HttpResponse(image_to_pdf_bytes(image), content_type="application/pdf")
+        resp["Content-Disposition"] = f'attachment; filename="sertifikat_{number}.pdf"'
+        return resp
+
+
+class PublicCertificateDetailAPIView(_CertMixin, PublicAPIView):
+    """GET — bitta sertifikat ma'lumoti (JSON). Sayt /certificate/<raqam> sahifasi ishlatadi."""
+
+    def get(self, request, number):
+        c = self._cert(number)
+        return Response({
+            "number_code": c.number_code,
+            "full_name": c.full_name,
+            "years": c.years,
+            "start_date": c.start_date,
+            "end_date": c.end_date,
+            "hours": c.hours,
+            "text1": c.text1,
+            "text2": c.text2,
+            "director": c.director,
+            "date": c.date.strftime("%d.%m.%Y") if c.date else None,
+        })
+
+
+class PublicCertificatePngAPIView(_CertMixin, PublicAPIView):
+    """Ommaviy rasm — sayt /certificate/<raqam> sahifasi img src sifatida ishlatadi."""
+
+    def get(self, request, number):
+        return self._png(number)
+
+
+class PublicCertificatePdfAPIView(_CertMixin, PublicAPIView):
+    def get(self, request, number):
+        return self._pdf(number)

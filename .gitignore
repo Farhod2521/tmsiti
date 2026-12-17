@@ -19,6 +19,9 @@ db.sqlite3
 static/
 staticfiles/
 media/
+# Sertifikat generatori assetlari (shablon + shriftlar) repoda kerak — serverga git pull bilan boradi
+!django_app/app_shnk/static/
+!django_app/app_shnk/static/**
 
 # Migrations
 **/migrations/*.py

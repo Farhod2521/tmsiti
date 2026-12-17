@@ -39,6 +39,11 @@ urlpatterns = [
     path("shnq-admin/chat/rooms/<int:pk>/messages/", support.AdminChatMessagesAPIView.as_view()),
     path("shnq-admin/badges/", support.AdminBadgesAPIView.as_view()),
     path("shnq-admin/certificates/", certificates.AdminCertificateListAPIView.as_view()),
+    path("shnq-admin/certificates/import/", certificates.AdminCertificateImportAPIView.as_view()),
+    # Ommaviy sertifikat API (sayt /certificate/<raqam> sahifasi ishlatadi)
+    path("certificate/<str:number>/", certificates.PublicCertificateDetailAPIView.as_view()),
+    path("certificate/<str:number>/png/", certificates.PublicCertificatePngAPIView.as_view()),
+    path("certificate/<str:number>/pdf/", certificates.PublicCertificatePdfAPIView.as_view()),
     path("shnq-admin/suggestions/", support.AdminSuggestionListAPIView.as_view()),
     path("shnq-admin/suggestions/<int:pk>/", support.AdminSuggestionAPIView.as_view()),
 

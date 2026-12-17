@@ -1,5 +1,5 @@
 from django.contrib import admin, messages
-from .models import Subsystem, ShnkGroup, Shnk, Qurilish_reglaament, Malumotnoma, SREN, SREN_SHNQ, Texnik_reglaament, Standard, ShnkGroupInformation, ShnkInformation, ShnkEdition, LawDocument, LexSource, LexSyncJob, ChatRoom, ChatMessage, DocSuggestion, Metodik_Qolanma, KonstruktivKatalog
+from .models import Subsystem, ShnkGroup, Shnk, Qurilish_reglaament, Malumotnoma, SREN, SREN_SHNQ, Texnik_reglaament, Standard, ShnkGroupInformation, ShnkInformation, ShnkEdition, LawDocument, LexSource, LexSyncJob, ChatRoom, ChatMessage, DocSuggestion, Metodik_Qolanma, KonstruktivKatalog, Certificate
 from .shnq_docs import process_edition, rebuild_chain, resolve_lang
 from modeltranslation.admin import TranslationAdmin, TabbedTranslationAdmin
 from import_export.admin import  ImportExportModelAdmin
@@ -80,6 +80,20 @@ class KonstruktivKatalogAdmin(admin.ModelAdmin):
     list_editable = ("status",)
     search_fields = ("name",)
     readonly_fields = ("source_name",)
+
+
+@admin.register(Certificate)
+class CertificateAdmin(admin.ModelAdmin):
+    """Malaka oshirish sertifikatlari (sayt /certificate/<raqam> shu yerdan chiziladi)."""
+    list_display = ("number_code", "full_name", "years", "start_date", "end_date", "hours", "date")
+    search_fields = ("number_code", "full_name")
+    ordering = ("number_code",)
+    fieldsets = (
+        (None, {"fields": ("number_code", "full_name")}),
+        ("O'qish davri", {"fields": ("years", "start_date", "end_date", "hours")}),
+        ("Kurs nomi", {"fields": ("text1", "text2")}),
+        ("Imzo va sana", {"fields": ("director", "date")}),
+    )
 
 
 @admin.register(SREN)
