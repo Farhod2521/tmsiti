@@ -6,6 +6,7 @@ Public:
          lang: uz (lotin) | kr (kirill) | ru.  ?prefer=ru,kr,uz — lang berilmasa,
          ro'yxatdagi birinchi mavjud til ochiladi (sayt tiliga qarab)
     POST /api/shnq/<id>/download/                yuklab olishlar sonini oshirish
+    GET  /api/shnq/editions/<eid>/word/          Word fayl (keng jadvallar albom sahifada); qonunlar: /api/laws/editions/<eid>/word/
     GET  /api/shnq/search/?q=...                 hujjatlar ichidan qidiruv (mos bandlar bilan)
          &mode=question&limit=6                  sayt yordamchisi (chat) uchun: savol so'zlari tashlanadi
 
@@ -24,6 +25,7 @@ import datetime
 import hashlib
 import hmac
 import ipaddress
+import logging
 import os
 import shutil
 import subprocess
@@ -33,6 +35,7 @@ from django.conf import settings
 from django.core import signing
 from django.core.cache import cache
 from django.db.models import Count, F, Max, Q, Sum
+from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -45,7 +48,10 @@ from rest_framework.views import APIView
 from .lex_sync import active_job, invalidate_link_map, law_kind, make_link_rewriter, rewrite_block
 from .models import LawDocument, LawEdition, LexSource, LexSyncJob, Shnk, ShnkCounter, ShnkEdition
 from .shnq_docs import ALLOWED_EXTENSIONS, LANG_CODES, process_edition, rebuild_chain, resolve_lang
+from .shnq_word import word_download_path
 from .shnq_search import MIN_TERM as SEARCH_MIN_TERM, query_terms, search as search_documents
+
+logger = logging.getLogger(__name__)
 
 TOKEN_SALT = "shnq-admin"
 TOKEN_MAX_AGE = 60 * 60 * 12  # 12 soat
@@ -370,6 +376,31 @@ class ShnqDownloadHitAPIView(PublicAPIView):
         counter, _ = ShnkCounter.objects.get_or_create(shnk=shnk)
         ShnkCounter.objects.filter(pk=counter.pk).update(downloads=F("downloads") + 1)
         return Response({"ok": True})
+
+
+class EditionWordDownloadView(PublicAPIView):
+    """
+    "Word yuklab olish": tahrir fayli .docx ko'rinishida, sahifaga sig'maydigan keng jadvallar albom sahifada.
+    Ishlov berib bo'lmasa (masalan, serverda LibreOffice yo'q va fayl .doc) — asl fayl beriladi.
+    """
+    model = ShnkEdition
+
+    def get(self, request, pk):
+        edition = get_object_or_404(self.model.objects.defer("raw_blocks", "blocks", "toc"), pk=pk)
+        if not edition.source_file:
+            raise NotFound()
+        try:
+            path, name = word_download_path(edition)
+        except Exception:  # noqa: BLE001 — foydalanuvchi baribir faylni olsin
+            logger.exception("Word fayl tayyorlanmadi: %s #%s", self.model.__name__, pk)
+            path, name = edition.source_file.path, os.path.basename(edition.source_file.name)
+        if not os.path.exists(path):
+            raise NotFound()
+        return FileResponse(open(path, "rb"), as_attachment=True, filename=name)
+
+
+class LawEditionWordDownloadView(EditionWordDownloadView):
+    model = LawEdition
 
 
 # =====================================================================

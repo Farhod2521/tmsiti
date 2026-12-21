@@ -18,6 +18,7 @@ urlpatterns = [
     path("shnq/search/", shnq_views.ShnqSearchAPIView.as_view()),
     path("shnq/<int:pk>/", shnq_views.ShnqDocumentAPIView.as_view()),
     path("shnq/<int:pk>/download/", shnq_views.ShnqDownloadHitAPIView.as_view()),
+    path("shnq/editions/<int:pk>/word/", shnq_views.EditionWordDownloadView.as_view()),
     path("shnq-admin/access/", shnq_views.ShnqAdminAccessAPIView.as_view()),
     path("shnq-admin/login/", shnq_views.ShnqAdminLoginAPIView.as_view()),
     path("shnq-admin/me/", shnq_views.ShnqAdminMeAPIView.as_view()),
@@ -54,4 +55,5 @@ urlpatterns = [
     # Qonunlar bo'limi (lex.uz dan avtomatik yuklangan)
     path("laws/", shnq_views.LawListAPIView.as_view()),
     path("laws/<int:pk>/", shnq_views.LawDocumentAPIView.as_view()),
+    path("laws/editions/<int:pk>/word/", shnq_views.LawEditionWordDownloadView.as_view()),
 ]
