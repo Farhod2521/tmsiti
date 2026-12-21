@@ -380,7 +380,7 @@ class ShnqDownloadHitAPIView(PublicAPIView):
 
 class EditionWordDownloadView(PublicAPIView):
     """
-    "Word yuklab olish": tahrir fayli .docx ko'rinishida, sahifaga sig'maydigan keng jadvallar albom sahifada.
+    "Word yuklab olish": tahrir fayli (.docx, lex.uz HTML bo'lsa .doc), sig'maydigan keng jadvallar albom sahifada.
     Ishlov berib bo'lmasa (masalan, serverda LibreOffice yo'q va fayl .doc) — asl fayl beriladi.
     """
     model = ShnkEdition

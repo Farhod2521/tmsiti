@@ -11,6 +11,8 @@ Qanday ishlaydi:
   - undan keng jadval — oldidan va keyinidan bo'lim uzilishi qo'yilib, albom sahifaga o'tkaziladi;
     jadval nomi ("5-jadval") va ostidagi izohlar ham u bilan birga o'tadi; ketma-ket keng jadvallar bitta albom bo'limida;
   - albom sahifaga ham sig'masa — ustunlar toraytiriladi, kerak bo'lsa shrift ham kichraytiriladi (eng kami 70%).
+  - lex.uz dan kelgan HTML hujjat (.doc nomli): HTML_WIDE_COLUMNS va undan ko'p ustunli jadval Word'ning
+    HTML bo'limiga (div.WordSectionLand, @page ... landscape) o'tkaziladi, fayl .doc bo'lib qoladi.
 Asl fayl o'zgarmaydi: natija MEDIA_ROOT/FILES/shnq_word/ da saqlanadi va fayl o'zgarmaguncha qayta ishlatiladi.
 """
 import copy
@@ -27,7 +29,7 @@ from docx.oxml.ns import qn
 
 logger = logging.getLogger(__name__)
 
-VERSION = "1"  # algoritm o'zgarsa oshiring — eski keshlar qayta yasaladi
+VERSION = "2"  # algoritm o'zgarsa oshiring — eski keshlar qayta yasaladi
 FIT_SLACK = 1.02  # 2% gacha kengroq jadval — o'zgartirilmaydi (Word o'zi sig'diradi)
 SHRINK_IN_PLACE = 1.12  # 12% gacha — kitob sahifada toraytiriladi, undan ko'pi — albom sahifa
 FONT_MIN_FACTOR = 0.7
@@ -338,6 +340,132 @@ def landscape_wide_tables(src, dst):
     return changed
 
 
+# ---------------- lex.uz HTML (.doc deb saqlangan) ----------------
+HTML_WIDE_COLUMNS = 16  # shuncha va undan ko'p ustunli jadval — albom sahifaga (lex.uz da kenglik % da, ustun soni ishonchliroq)
+_HTML_SECTION_BREAK = "<br clear=all style='page-break-before:always;mso-break-type:section-break'>"
+_HTML_LAND_CSS = (
+    "@page WordSectionLand {size:%s %s;mso-page-orientation:landscape;margin:%s;}"
+    "div.WordSectionLand {page:WordSectionLand;}"
+)
+
+
+def _html_columns(table):
+    rows = table.xpath("./tr|./tbody/tr|./thead/tr|./tfoot/tr")
+    best = 0
+    for row in rows:
+        n = 0
+        for cell in row.xpath("./td|./th"):
+            try:
+                n += max(1, int(cell.get("colspan") or 1))
+            except ValueError:
+                n += 1
+        best = max(best, n)
+    return best
+
+
+def _split_before(root, node, include_node=True):
+    """
+    root ichini node oldidan (include_node=False bo'lsa — keyinidan) ikkiga bo'ladi: root da oldingi qism
+    qoladi, keyingi qism root ning nusxasi sifatida qaytariladi (oraliqdagi ota elementlar ham nusxalanadi).
+    """
+    path = [node]
+    while path[-1] is not root:
+        path.append(path[-1].getparent())
+    path.reverse()
+
+    def shallow(el):
+        clone = el.makeelement(el.tag, dict(el.attrib))
+        return clone
+
+    new_root = shallow(root)
+    cursor = new_root
+    for depth in range(1, len(path)):
+        child = path[depth]
+        following = list(child.itersiblings())
+        if child is node:
+            moving = ([child] if include_node else []) + following
+            if not include_node and child.tail:
+                tail, child.tail = child.tail, None
+                cursor.text = (cursor.text or "") + tail
+            for el in moving:
+                cursor.append(el)
+            break
+        clone = shallow(child)
+        cursor.append(clone)
+        for el in following:
+            cursor.append(el)
+        cursor = clone
+    return new_root
+
+
+def landscape_wide_tables_html(src, dst):
+    """lex.uz HTML hujjatidagi keng jadvallarni Word albom bo'limiga o'tkazadi. O'zgargan jadvallar soni."""
+    import lxml.html
+
+    raw = open(src, "rb").read()
+    m = re.search(rb"charset\s*=\s*[\"']?([\w-]+)", raw[:4096], re.I)
+    encoding = (m.group(1).decode() if m else "utf-8") or "utf-8"
+    try:
+        text = raw.decode(encoding)
+    except (LookupError, UnicodeDecodeError):
+        encoding = "utf-8"
+        text = raw.decode("utf-8", errors="replace")
+
+    page = re.search(r"@page\s+WordSection1\s*\{([^}]*)\}", text)
+    if not page:
+        return 0
+    size = re.search(r"size\s*:\s*([\d.]+\w+)\s+([\d.]+\w+)", page.group(1))
+    margin = re.search(r"margin\s*:\s*([^;]+)", page.group(1))
+    if size:
+        a, b = size.group(1), size.group(2)
+        landscape_size = (b, a) if float(re.match(r"[\d.]+", a).group()) < float(re.match(r"[\d.]+", b).group()) else (a, b)
+    else:
+        landscape_size = ("297mm", "210mm")
+
+    doc = lxml.html.document_fromstring(text)
+    sections = doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' WordSection1 ')]")
+    if not sections:
+        return 0
+
+    changed = 0
+    for table in doc.xpath("//table[not(ancestor::table)]"):
+        if _html_columns(table) < HTML_WIDE_COLUMNS:
+            continue
+        section = next((a for a in table.iterancestors() if a in sections), None)
+        if section is None:
+            continue
+        # lex.uz: jadval o'z blokida (<div class="TABLE_STD2"><div id=..>) — bo'linish shu blok chegarasida
+        start = table
+        while start.getparent() is not section and start.getparent().tag == "div" and len(start.getparent()) == 1:
+            start = start.getparent()
+        end = start
+        sib = end.getnext()
+        while sib is not None and _NOTE_RE.search(" ".join(sib.text_content().split())[:40] or "x"):
+            end, sib = sib, sib.getnext()
+
+        after = _split_before(section, end, include_node=False)
+        middle = _split_before(section, start)
+        middle.set("class", "WordSectionLand")
+        for el in (middle, after):
+            el.attrib.pop("id", None)
+        after.tail, section.tail = section.tail, None
+        section.addnext(middle)
+        middle.addnext(after)
+        for prev in (section, middle):
+            prev.addnext(lxml.html.fragment_fromstring(_HTML_SECTION_BREAK))
+        sections.append(after)
+        changed += 1
+
+    if not changed:
+        return 0
+    out = lxml.html.tostring(doc, encoding="unicode", method="html")
+    css = _HTML_LAND_CSS % (landscape_size[0], landscape_size[1], margin.group(1).strip() if margin else "20mm")
+    out = out.replace(page.group(0), page.group(0) + css, 1)
+    with open(dst, "wb") as f:
+        f.write(out.encode(encoding, errors="xmlcharrefreplace"))
+    return changed
+
+
 # ---------------- Django: tahrir uchun tayyor fayl ----------------
 def word_download_path(edition):
     """
@@ -351,19 +479,22 @@ def word_download_path(edition):
     src = edition.source_file.path
     original_name = os.path.basename(edition.source_file.name)
     stem = os.path.splitext(original_name)[0]
+    kind = _sniff(src)
+    if kind not in ("docx", "word97", "rtf", "html"):
+        return src, original_name
+    # lex.uz HTML hujjati .doc nomi bilan qoladi (Word uni shunday ochadi), qolganlari — .docx
+    ext = ".doc" if kind == "html" else ".docx"
+    download_name = f"{stem}{ext}"
+
     st = os.stat(src)
     key = hashlib.sha1(f"{VERSION}:{edition.source_file.name}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:12]
     folder = os.path.join(settings.MEDIA_ROOT, "FILES", "shnq_word")
     prefix = f"{edition._meta.model_name}-{edition.pk}-"
-    target = os.path.join(folder, f"{prefix}{key}.docx")
-    marker = target + ".same"  # o'zgartirish kerak emasligi ma'lum — asl fayl
+    target = os.path.join(folder, f"{prefix}{key}{ext}")
+    marker = os.path.join(folder, f"{prefix}{key}.same")  # o'zgartirish kerak emasligi ma'lum — asl fayl
     if os.path.exists(target):
-        return target, f"{stem}.docx"
+        return target, download_name
     if os.path.exists(marker):
-        return src, original_name
-
-    kind = _sniff(src)
-    if kind not in ("docx", "word97", "rtf"):
         return src, original_name
 
     os.makedirs(folder, exist_ok=True)
@@ -374,9 +505,12 @@ def word_download_path(edition):
             pass
 
     with tempfile.TemporaryDirectory(prefix="shnq-word-") as tmp:
-        docx_path = src if kind == "docx" else _convert_to_docx(src, kind, tmp)
-        out = os.path.join(tmp, "out.docx")
-        changed = landscape_wide_tables(docx_path, out)
+        out = os.path.join(tmp, "out" + ext)
+        if kind == "html":
+            changed = landscape_wide_tables_html(src, out)
+        else:
+            docx_path = src if kind == "docx" else _convert_to_docx(src, kind, tmp)
+            changed = landscape_wide_tables(docx_path, out)
         if not changed:
             open(marker, "w").close()
             return src, original_name
@@ -385,4 +519,4 @@ def word_download_path(edition):
             fout.write(fin.read())
         os.replace(partial, target)
     logger.info("Word: %s #%s — %s ta keng jadval albom sahifaga", edition._meta.model_name, edition.pk, changed)
-    return target, f"{stem}.docx"
+    return target, download_name
