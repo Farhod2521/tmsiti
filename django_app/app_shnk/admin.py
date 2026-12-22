@@ -113,8 +113,7 @@ class CertificateResource(resources.ModelResource):
 @admin.register(Certificate)
 class CertificateAdmin(ImportExportModelAdmin):
     """Malaka oshirish sertifikatlari (sayt /certificate/<raqam> shu yerdan chiziladi)."""
-    resource_classes = [CertificateResource]   # import-export >= 3
-    resource_class = CertificateResource       # eski versiyalar uchun
+    resource_classes = [CertificateResource]
     list_display = ("number_code", "full_name", "years", "start_date", "end_date", "hours", "date")
     search_fields = ("number_code", "full_name")
     ordering = ("number_code",)
