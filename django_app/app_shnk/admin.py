@@ -3,6 +3,7 @@ from .models import Subsystem, ShnkGroup, Shnk, Qurilish_reglaament, Malumotnoma
 from .shnq_docs import process_edition, rebuild_chain, resolve_lang
 from modeltranslation.admin import TranslationAdmin, TabbedTranslationAdmin
 from import_export.admin import  ImportExportModelAdmin
+from import_export import resources
 
 
 from django.contrib.auth import get_user_model
@@ -82,9 +83,38 @@ class KonstruktivKatalogAdmin(admin.ModelAdmin):
     readonly_fields = ("source_name",)
 
 
+class CertificateResource(resources.ModelResource):
+    """Excel/CSV import-export. Sertifikat raqami bo'yicha mos keladi:
+    bor raqam bo'lsa yangilanadi, yo'q bo'lsa yangi qo'shiladi."""
+
+    class Meta:
+        model = Certificate
+        import_id_fields = ("number_code",)
+        fields = (
+            "number_code", "full_name", "years", "start_date", "end_date",
+            "hours", "text1", "text2", "director", "date",
+        )
+        export_order = fields
+        skip_unchanged = True
+        report_skipped = True
+
+    def before_import_row(self, row, **kwargs):
+        # Excel "000001" ni 1 qilib yuborsa, oldidagi nollarni qaytaramiz
+        code = row.get("number_code")
+        if code is not None:
+            code = str(code).strip()
+            if code.endswith(".0"):
+                code = code[:-2]
+            if code.isdigit():
+                code = code.zfill(6)
+            row["number_code"] = code
+
+
 @admin.register(Certificate)
-class CertificateAdmin(admin.ModelAdmin):
+class CertificateAdmin(ImportExportModelAdmin):
     """Malaka oshirish sertifikatlari (sayt /certificate/<raqam> shu yerdan chiziladi)."""
+    resource_classes = [CertificateResource]   # import-export >= 3
+    resource_class = CertificateResource       # eski versiyalar uchun
     list_display = ("number_code", "full_name", "years", "start_date", "end_date", "hours", "date")
     search_fields = ("number_code", "full_name")
     ordering = ("number_code",)
